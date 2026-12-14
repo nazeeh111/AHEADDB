@@ -19,6 +19,22 @@ class Edit(StrictModel):
     mutations: tuple[Mutation, ...] = Field(min_length=1, max_length=1000)
 
 
+class CommitRequest(StrictModel):
+    """Apply an idempotent edit only to the intended owned source."""
+
+    source_id: str = Field(min_length=1, max_length=128)
+    edit: Edit
+
+
+class CommitReceipt(StrictModel):
+    """One retained edit identity. Keep receipts private with the transaction."""
+
+    api_version: Literal["v1"] = "v1"
+    source_id: str = Field(min_length=1, max_length=128)
+    revision: int = Field(strict=True, ge=2, le=2**63 - 1)
+    edit_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ModelRecipe(StrictModel):
     task: Task
     training_cutoffs: tuple[str, ...] = Field(min_length=1, max_length=256)
@@ -73,6 +89,9 @@ class GroupRead(StrictModel):
     generation: str | None = Field(default=None, min_length=1, max_length=128)
     max_age_seconds: float | None = Field(default=None, gt=0, le=86400)
     allow_stale: bool = False
+    after: CommitReceipt | None = Field(
+        default=None, description="Require this retained edit and a generation at its revision or later.",
+    )
 
     @model_validator(mode="after")
     def distinct_names(self) -> GroupRead:

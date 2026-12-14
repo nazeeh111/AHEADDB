@@ -128,9 +128,58 @@ is missing, or any answer fails the requested freshness contract. Pass
 `allow_stale=True` to explicitly inspect old or unknown coverage. The service
 does not search for another generation. Views published independently may
 never share a generation. Separate latest-view reads are still available.
-After a write, require `coverage.revision >=` the edit receipt and
-the same source ID. A restored old backup has its captured boundary, not knowledge
+For a read after a specific edit, use the receipt below. A restored old backup has its captured boundary, not knowledge
 of later writes. Continuous WAL/PITR disaster recovery is outside this local layer.
+
+## Read after one specific edit
+
+Use the current checkout and a **fresh dedicated synthetic shop**. Keep the
+database setting from the setup above. In a new namespace you can pause between
+committing an order and publishing the refresh. No API server is needed for
+these CLI commands.
+
+```sh
+uv run --no-sync ahead live demo --namespace receipt_demo --entities 24
+uv run --no-sync ahead live worker --namespace receipt_demo --policy fifo --once
+source_id=$(uv run --no-sync ahead live status --namespace receipt_demo |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["source_id"])')
+receipt=$(mktemp)
+uv run --no-sync ahead live commit "$source_id" examples/live-order.json \
+  --namespace receipt_demo > "$receipt"
+uv run --no-sync ahead live read-group return_14d revenue_14d \
+  --namespace receipt_demo --after "$receipt"
+```
+
+The last command should exit **4**. This namespace still has the first
+publication. Adding `--allow-stale` cannot make it cover the new order. Run
+one worker batch and retry just the read.
+
+```sh
+uv run --no-sync ahead live worker --namespace receipt_demo --policy fifo --once
+uv run --no-sync ahead live read-group return_14d revenue_14d \
+  --namespace receipt_demo --after "$receipt"
+```
+
+Both answers now name the same generation. Look for `coverage.revision` of
+2 and `coverage.state` of `fresh` under each answer. The fixture uses the same
+[450-unit order](../examples/live-order.json) as the [archived
+journey](presentation/journey.json). Its fixed request ID makes it a retry
+example. Repeating it should return the same receipt. A genuinely new order
+needs a new request ID and a distinct order key.
+
+| Exit | What to do |
+| --- | --- |
+| 0 | Read JSON from stdout. Keep the receipt with the original transaction. |
+| 1 | Operation unconfirmed. Check database connectivity. For a lost commit reply, retry with the identical transaction and original source ID. |
+| 2 | Correct the input. The receipt must be one complete JSON object with unique keys. |
+| 3 | Reconcile a source or history conflict. Check which source and request were originally intended before writing again. |
+| 4 | No eligible publication. Check status, worker and view definitions. Retry the read with the same receipt. |
+
+Use a fresh private output path on retry. Keep the source ID pinned. Looking up a
+replacement ID and automatically resubmitting a transaction could create an
+order in another shop. The first check is the exact retained edit. A later
+revision can also cover it, even if the order has since been updated.
+[History and restore limits](live-design.md#which-edit-does-a-publication-cover)
 
 ## Retention and recovery
 
