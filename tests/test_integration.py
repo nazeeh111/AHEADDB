@@ -52,7 +52,7 @@ def test_http_predict_change_refresh_and_provenance(project):
 
 def test_readonly_cli_and_snapshot_copy(project, tmp_path):
     runner = CliRunner()
-    for args in [["inspect"], ["plan"], ["predict"], ["provenance", "C0000"]]:
+    for args in [["inspect"], ["plan"], ["plan", "--task", "return_14d"], ["predict"], ["provenance", "C0000"]]:
         result = runner.invoke(app, [*args, "--project", str(project.path)])
         assert result.exit_code == 0, result.output
     csv = tmp_path / "predictions.csv"

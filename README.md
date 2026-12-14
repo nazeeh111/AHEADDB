@@ -54,7 +54,7 @@ Use Python 3.12 or 3.13 and uv. From a checkout, the shortest local experiment c
 ```sh
 uv sync --frozen
 uv run --no-sync ahead demo run/intro
-uv run --no-sync ahead plan return_14d --project run/intro/ahead.json
+uv run --no-sync ahead plan --task return_14d --project run/intro/ahead.json
 ```
 
 For **SignalDesk Live**, add a dedicated PostgreSQL 15+ development source.
