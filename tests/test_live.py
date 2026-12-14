@@ -1083,3 +1083,126 @@ def test_snapshot_ingestion_runtime_identity_fences_older_models(live):
     with live.connect() as conn:
         conn.execute("UPDATE models SET runtime=%s WHERE id=%s", (Jsonb(versions), model_id))
     assert live.load_model(model_id).task.name in {task.name for task in demo_tasks()}
+
+
+def test_commit_receipt_recovery_and_group_minimum_under_concurrent_retries(live):
+    source_id = live.status()["source_id"]
+    first = live.read_group(GroupRead(names=GROUP_NAMES))
+    transaction = edit(request="one-acknowledged-order")
+    with pytest.raises(Conflict, match="another source"):
+        live.commit(transaction, source_id="different-source")
+    assert live.status()["revision"] == 1
+
+    def submit():
+        return Store(live._dsn, live.namespace).commit(transaction, source_id=source_id)
+
+    with ThreadPoolExecutor(2) as pool:
+        left, right = (job.result() for job in [pool.submit(submit), pool.submit(submit)])
+    assert left == right and left.revision == live.status()["revision"] == 2
+    assert live.edit(transaction) == 2
+    query = GroupRead(names=GROUP_NAMES, after=left)
+    with pytest.raises(Unavailable, match="predates"):
+        live.read_group(query.model_copy(update={"allow_stale": True}))
+    drain(live)
+    published = live.read_group(query)
+    assert published.generation != first.generation
+    assert all(a.coverage.revision == left.revision for a in published.answers.values())
+
+    http = TestClient(create_live_app(live))
+    body = {"source_id": source_id, "edit": transaction.model_dump(mode="json")}
+    assert http.post("/v1/source/commit", json=body).json() == left.model_dump()
+    assert http.post("/v1/source/edits", json=body["edit"]).json() == {"api_version": "v1", "revision": 2}
+    request = query.model_dump(mode="json")
+    earlier = {**request, "generation": first.generation, "allow_stale": True}
+    assert http.post("/v1/view-groups/read", json=earlier).status_code == 503
+    live.edit(edit(key="later-order"))
+    assert http.post("/v1/view-groups/read", json=request).status_code == 503
+    older = http.post("/v1/view-groups/read", json={**request, "allow_stale": True})
+    assert older.json()["answers"]["return_14d"]["coverage"]["state"] == "stale"
+    drain(live)
+    live.retain(1)
+    reopened = Store(live._dsn, live.namespace)
+    assert reopened.commit(transaction, source_id=source_id) == left
+    assert reopened.read_group(query).answers["revenue_14d"].coverage.revision == 3
+
+
+def test_commit_receipt_refuses_divergent_restored_source(live, tmp_path):
+    from aheaddb.live.maintenance import backup, restore
+
+    ledger, saved = tmp_path / "purges.jsonl", tmp_path / "before.json"
+    backup(live, saved, ledger)
+    source_id = live.status()["source_id"]
+    receipt = live.commit(edit(request="same-request", amount=450), source_id=source_id)
+    query = GroupRead(names=GROUP_NAMES, after=receipt, allow_stale=True)
+    restored = Store(live._dsn, "test_restore_" + uuid.uuid4().hex[:10])
+    try:
+        restore(restored, saved, ledger)
+        with pytest.raises(Conflict, match="history"):
+            restored.read_group(query)
+        restored.acknowledge_clock()
+        drain(restored)
+        alternate = restored.commit(edit(request="same-request", amount=900), source_id=source_id)
+        assert (alternate.source_id, alternate.revision) == (receipt.source_id, receipt.revision)
+        assert alternate.edit_sha256 != receipt.edit_sha256
+        drain(restored)
+        assert restored.read_group(GroupRead(names=GROUP_NAMES, after=alternate))
+        response = TestClient(create_live_app(restored)).post(
+            "/v1/view-groups/read", json=query.model_dump(mode="json")
+        )
+        assert response.status_code == 409 and response.json()["code"] == "conflict"
+    finally:
+        with restored.connect() as conn:
+            conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(restored.namespace)))
+
+
+def test_source_write_and_receipt_use_the_same_input_snapshot(live, monkeypatch):
+    source_id = live.status()["source_id"]
+    transaction = edit(request="saved-order", amount=450)
+    submitted = transaction.model_copy(deep=True)
+    lock = live._lock
+
+    def delayed_lock(connection):
+        transaction.mutations[0].row["amount"] = 900
+        return lock(connection)
+
+    monkeypatch.setattr(live, "_lock", delayed_lock)
+    receipt = live.commit(transaction, source_id=source_id)
+    assert live.commit(submitted, source_id=source_id) == receipt
+    with pytest.raises(Conflict):
+        live.commit(transaction, source_id=source_id)
+    table = live.snapshot()[1].table("orders")
+    assert table.loc[table.id == "new", "amount"].item() == 450
+
+
+def test_cli_recovers_a_missing_acknowledgement_then_reads_one_publication(live, tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+
+    from typer.testing import CliRunner
+
+    from aheaddb.cli import app
+
+    order = Path(__file__).resolve().parents[1] / "examples/live-order.json"
+    transaction = Edit.model_validate_json(order.read_text())
+    source_id = live.status()["source_id"]
+
+    def disconnect(phase):
+        if phase == "edit_after_commit":
+            raise RuntimeError("Lost acknowledgement")
+
+    with pytest.raises(RuntimeError, match="Lost acknowledgement"):
+        live.edit(transaction, fault=disconnect)
+    monkeypatch.setenv("AHEAD_LIVE_DSN", live._dsn)
+    runner = CliRunner()
+    namespace = ["--namespace", live.namespace]
+    result = runner.invoke(app, ["live", "commit", source_id, str(order), *namespace])
+    assert result.exit_code == 0 and json.loads(result.stdout)["revision"] == live.status()["revision"] == 2
+    receipt = tmp_path / "receipt.json"
+    receipt.write_text(result.stdout)
+    args = ["live", "read-group", *GROUP_NAMES, "--after", str(receipt), *namespace]
+    assert runner.invoke(app, args).exit_code == 4
+    drain(live)
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0
+    group = GroupAnswer.model_validate_json(result.stdout)
+    assert all(item.coverage.revision == 2 and item.coverage.state == "fresh" for item in group.answers.values())

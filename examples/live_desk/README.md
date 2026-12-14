@@ -19,8 +19,16 @@ python examples/live_desk/app.py
 
 Open http://127.0.0.1:8791. Record an order. Stop the worker, record another, check
 that current estimates are unavailable, then restart the worker and check the
-source revision. Old results require the explicit checkbox. Separate reads are
-not a mutually atomic bundle; the application reports differing revisions.
+source revision. Old results require the explicit checkbox. One grouped read returns both
+features from a single publication. Check its revision and freshness. If the
+publication predates the last confirmation on this page, SignalDesk hides the
+numbers until you explicitly choose older estimates or the publication catches up.
+
+This warning lasts until you reload the page. A restored source can reuse a
+revision for a different order. SignalDesk’s integer confirmation cannot prove
+a specific order was included. For that guarantee, use the
+[SDK or CLI receipt workflow](../../docs/live-quickstart.md#read-after-one-specific-edit)
+from the start of the edit.
 
 The app accepts only local origins, has bounded edit bodies and suppresses access
 logs containing customer IDs. It is a local example, without production auth.

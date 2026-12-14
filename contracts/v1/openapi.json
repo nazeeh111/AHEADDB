@@ -108,6 +108,63 @@
         "title": "Bootstrap",
         "type": "object"
       },
+      "CommitReceipt": {
+        "additionalProperties": false,
+        "description": "One retained edit identity. Keep receipts private with the transaction.",
+        "properties": {
+          "api_version": {
+            "const": "v1",
+            "default": "v1",
+            "title": "Api Version",
+            "type": "string"
+          },
+          "edit_sha256": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Edit Sha256",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9.223372036854776e+18,
+            "minimum": 2.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "source_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "revision",
+          "edit_sha256"
+        ],
+        "title": "CommitReceipt",
+        "type": "object"
+      },
+      "CommitRequest": {
+        "additionalProperties": false,
+        "description": "Apply an idempotent edit only to the intended owned source.",
+        "properties": {
+          "edit": {
+            "$ref": "#/components/schemas/Edit"
+          },
+          "source_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Source Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "edit"
+        ],
+        "title": "CommitRequest",
+        "type": "object"
+      },
       "Coverage": {
         "additionalProperties": false,
         "properties": {
@@ -417,6 +474,17 @@
       "GroupRead": {
         "additionalProperties": false,
         "properties": {
+          "after": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CommitReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Require this retained edit and a generation at its revision or later."
+          },
           "allow_stale": {
             "default": false,
             "title": "Allow Stale",
@@ -1097,6 +1165,85 @@
           }
         },
         "summary": "Bootstrap"
+      }
+    },
+    "/v1/source/commit": {
+      "post": {
+        "description": "Commit to the specified source or recover this edit's retained receipt.",
+        "operationId": "commit_v1_source_commit_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommitRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommitReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Commit"
       }
     },
     "/v1/source/edits": {

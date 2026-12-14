@@ -10,6 +10,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .contracts import (
     Answer,
     Bootstrap,
+    CommitReceipt,
+    CommitRequest,
     Edit,
     EditReceipt,
     ErrorResponse,
@@ -27,8 +29,12 @@ from .store import Conflict, Store, Unavailable, decode_snapshot
 
 
 def create_live_app(store: Store) -> FastAPI:
+    # Keep v1 descriptions stable across Python 3.12 and 3.13's HTTPStatus rename.
+    errors = {403: "Forbidden", 409: "Conflict", 413: "Request Entity Too Large",
+              422: "Unprocessable Entity", 503: "Service Unavailable"}
     app = FastAPI(title="AHEADDB Live", version="1.0.0", description="Owned-source predictive view contract v1",
-                  responses={code: {"model": ErrorResponse} for code in (403, 409, 413, 422, 503)})
+                  responses={code: {"model": ErrorResponse, "description": text}
+                             for code, text in errors.items()})
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
     @app.middleware("http")
@@ -101,6 +107,11 @@ def create_live_app(store: Store) -> FastAPI:
     @app.post("/v1/source/edits", response_model=EditReceipt)
     def edit(body: Edit):
         return {"api_version": "v1", "revision": store.edit(body)}
+
+    @app.post("/v1/source/commit", response_model=CommitReceipt)
+    def commit(body: CommitRequest):
+        """Commit to the specified source or recover this edit's retained receipt."""
+        return store.commit(body.edit, source_id=body.source_id)
 
     @app.post("/v1/models", response_model=ModelReceipt)
     def model(body: ModelRecipe):

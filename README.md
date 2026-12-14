@@ -4,7 +4,7 @@
 
 AHEADDB adds temporal predictions to a PostgreSQL source and makes their coverage explicit. Source edits and refresh jobs commit together. Workers publish complete generations; current reads refuse results that do not cover the source. An older result is available only when the caller asks for it.
 
-[Run SignalDesk](docs/live-quickstart.md) · [Replay this example](docs/presentation/README.md) · [Python SDK](#use-the-library) · [HTTP contract](contracts/v1/openapi.json)
+[Check a saved edit](#check-a-saved-edit) · [Run SignalDesk](docs/live-quickstart.md) · [Replay this example](docs/presentation/README.md) · [Python SDK](#use-the-library) · [HTTP contract](contracts/v1/openapi.json)
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/presentation/coverage-mobile.png">
@@ -16,18 +16,48 @@ The distinction is observable. In the [completed synthetic run](docs/presentatio
 ## One source boundary, visible recovery
 
 - **A receipt belongs to the source edit.** Retrying the same request recovers revision 2 without adding another order. An invalid orphan-customer edit leaves the source revision unchanged.
-- **A generation belongs to a covered revision.** A fresh Store instance reopens the same published generation. Separate latest-view reads still require comparing source IDs and revisions before combining them.
+- **A generation belongs to a covered revision.** A fresh Store instance reopens the same published generation. Use a grouped read for two features that must come from one publication.
 - **A backup belongs to a captured boundary.** The data-only export reopens in a fresh namespace with its clock marked **unknown**. Restore does not claim knowledge of later writes or silently turn old coverage fresh. [Files, replay route and limits](docs/presentation/README.md).
 
-SignalDesk Live is the included shop-planning application. Choose a customer, record a synthetic order and inspect return probability and expected revenue. Source entry remains available when the worker is stopped, while current estimates are hidden. The application saves the request in this tab before sending; **Retry saved order** recovers a lost receipt and keeps customer/amount fixed until confirmation.
+SignalDesk Live is the included shop-planning application. Choose a customer, record a synthetic order and inspect return probability and expected revenue. Source entry remains available when the worker is stopped, while current estimates are hidden. The application saves the request in this tab before sending; **Retry saved order** recovers a lost receipt and keeps customer/amount fixed until confirmation. The desk reports publication freshness. To verify one particular order, [save a source-bound receipt](#check-a-saved-edit) when you submit it.
 
 [Actual recovered desktop](docs/presentation/recovered-desktop.png) · [Actual 390px phone](docs/presentation/recovered-mobile.png) · [Worker-wait capture](docs/presentation/worker-wait.png) · [Browser journey](docs/presentation/browser-journey.json)
 
 The captures show a separate real browser order advancing revision 2→3. No outreach, purchases, private records, external model or paid service is involved. The existing warm-paper SignalDesk interface is preserved.
 
+## Check a saved edit
+
+A worker can fall behind. A restored source can reach revision 2 again with a different order. The SDK can bind a grouped read to **the edit you submitted**.
+
+```python
+from pathlib import Path
+from aheaddb.live import Edit, Unavailable
+from aheaddb.live.client import Client
+
+order = Edit.model_validate_json(Path("examples/live-order.json").read_text())
+with Client() as shop:
+    source = shop.status_typed().source_id
+    receipt = shop.commit(order, source_id=source)
+    try:
+        group = shop.read_group(("return_14d", "revenue_14d"), after=receipt)
+        print(group.generation, group.answers["revenue_14d"].predictions["C0000"])
+    except Unavailable:
+        print("Keep the receipt. Wait for the worker and retry the grouped read.")
+```
+
+Run this against the synthetic Live shop from the repository root. Save the intended source ID before sending the order. If a response is lost, reuse the original source ID and identical transaction. A conflict requires checking the source and retained history. Keep the receipt private because it contains a request digest. [CLI steps and recovery](docs/live-quickstart.md#read-after-one-specific-edit) · [Precise guarantee](docs/live-design.md#which-edit-does-a-publication-cover)
+
 ## Run it locally
 
-Python 3.12 or 3.13, uv and a dedicated PostgreSQL 15+ development source:
+Use Python 3.12 or 3.13 and uv. From a checkout, the shortest local experiment creates a synthetic DuckDB shop and explains a prediction plan without PostgreSQL.
+
+```sh
+uv sync --frozen
+uv run --no-sync ahead demo run/intro
+uv run --no-sync ahead plan --task return_14d --project run/intro/ahead.json
+```
+
+For **SignalDesk Live**, add a dedicated PostgreSQL 15+ development source.
 
 ```sh
 git clone https://github.com/nazeeh111/AHEADDB.git
@@ -63,8 +93,8 @@ It needs no API key, model download, GPU or paid service.
 | Recovery | Retention, source-bound purge ledger and portable data-only backups; fresh-namespace restore |
 | Integration | Typed Python SDK, JSON CLI, v1 HTTP contract and an independent developer application example |
 
-Separate latest-view reads are not mutually atomic. Compare source IDs and
-revisions before combining them. A source check cannot detect an absent external
+Two independent latest reads can observe separate publications, even at one
+source revision. Use `read_group` to require one shared generation. A source check cannot detect an absent external
 feed. This local implementation does not provide production authentication,
 external CDC, automatic retraining, high availability or continuous WAL/PITR.
 [Full boundaries](docs/live-design.md) · [Security](SECURITY.md).
@@ -80,7 +110,7 @@ the pinned model runtime. **Old model recipes refuse reload** until
 explicitly refitted; retain the previous source and backup for migration.
 [Exact numerical semantics](docs/architecture.md).
 
-Current root checks passed 150 core/adapter tests and 64 PostgreSQL Live integration cases,
+Earlier v4 checks passed 150 core/adapter tests and 64 PostgreSQL Live integration cases,
 plus Ruff and mypy. The shipped browser handler has a separate pending/unconfirmed
 edit regression. These checks establish bounded software behavior, not forecast
 quality. [Current verification and limits](docs/live-verification.md).

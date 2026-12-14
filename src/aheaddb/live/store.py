@@ -27,6 +27,7 @@ from ..snapshot import Snapshot, numeric_column
 from ..spec import Schema, digest, timestamp
 from .contracts import (
     Answer,
+    CommitReceipt,
     Coverage,
     Edit,
     EvaluationReport,
@@ -160,6 +161,13 @@ def require_canonical_rows(rows: list[dict], schema: Schema) -> None:
                 or any(not isinstance(payload.get(name), str) for name in names)
                 or payload.get(names[0]) != row["row_key"]):
             raise Conflict("Legacy identifiers require explicit offline migration; no source rows imported or removed")
+
+
+def _require_receipt(receipt: CommitReceipt, meta: dict, record: dict | None) -> None:
+    if (meta["source_id"] != receipt.source_id or meta["revision"] < receipt.revision
+            or record is None or record["revision"] != receipt.revision
+            or record["request_hash"] != receipt.edit_sha256):
+        raise Conflict("The required edit is absent from this source history")
 
 
 class Store:
@@ -312,15 +320,30 @@ class Store:
                      "ON CONFLICT DO NOTHING", (revision,))
 
     def edit(self, edit: Edit, fault=None) -> int:
+        return self._commit(edit, None, fault).revision
+
+    def commit(self, edit: Edit, *, source_id: str) -> CommitReceipt:
+        """Commit to the specified source or recover the identical retained receipt."""
+        if not source_id:
+            raise ValueError("An expected source ID is required")
+        return self._commit(edit, source_id)
+
+    def _commit(self, edit: Edit, source_id: str | None, fault=None) -> CommitReceipt:
+        # Frozen models still contain mutable row dictionaries. Hash and apply
+        # the same private copy, including when lock acquisition has to wait.
+        edit = edit.model_copy(deep=True)
+        request_hash = digest(edit.model_dump())
         with self.connect() as conn, conn.transaction():
             meta = self._lock(conn)
+            if source_id is not None and meta["source_id"] != source_id:
+                raise Conflict("The edit targets another source")
             previous = conn.execute("SELECT revision,request_hash FROM outbox WHERE request_id=%s",
                                     (edit.request_id,)).fetchone()
-            request_hash = digest(edit.model_dump())
             if previous:
                 if previous["request_hash"] != request_hash:
                     raise Conflict("Request ID reused for different contents")
-                return previous["revision"]
+                return CommitReceipt(source_id=meta["source_id"], revision=previous["revision"],
+                                     edit_sha256=request_hash)
             if not meta["schema_doc"]:
                 raise Unavailable("Source has not been bootstrapped")
             if conn.execute("SELECT count(*) AS n FROM jobs WHERE state IN ('pending','running','failed')").fetchone()["n"] >= self.max_backlog:
@@ -359,9 +382,10 @@ class Store:
             self._enqueue(conn, revision)
             if fault:
                 fault("edit_before_commit")
+            receipt = CommitReceipt(source_id=meta["source_id"], revision=revision, edit_sha256=request_hash)
         if fault:
             fault("edit_after_commit")
-        return revision
+        return receipt
 
     def evaluate(self, request: EvaluationRequest) -> EvaluationReport:
         sid, snapshot = self.snapshot()
@@ -458,6 +482,12 @@ class Store:
         """Read a complete published group at one owned source observation."""
         with self.connect() as conn, conn.transaction():
             meta = self._lock(conn)
+            if query.after is not None:
+                # Restored histories may have the same source and revision
+                # but a different edit. Use the existing outbox primary key.
+                record = conn.execute("SELECT revision,request_hash FROM outbox WHERE revision=%s",
+                                      (query.after.revision,)).fetchone()
+                _require_receipt(query.after, meta, record)
             views = {row["name"]: row for row in conn.execute(
                 "SELECT * FROM views WHERE name=ANY(%s)", (list(query.names),),
             ).fetchall()}
@@ -475,6 +505,8 @@ class Store:
             ).fetchall()}
             if len(rows) != len(query.names):
                 raise Unavailable("Requested generation does not contain every grouped view")
+            if query.after is not None and any(row["revision"] < query.after.revision for row in rows.values()):
+                raise Unavailable("This publication predates the required edit")
             answers = {
                 name: self._read_answer(meta, views[name], rows[name], query.max_age_seconds, query.allow_stale)
                 for name in query.names

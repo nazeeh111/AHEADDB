@@ -44,6 +44,47 @@ a view's first queued revision is the current committed head at registration.
 An edit before registration is included in that first snapshot; a later edit
 creates another job. There is no independent bootstrap-to-stream watermark.
 
+## Which edit does a publication cover?
+
+An integer revision orders commits inside one source history. A portable
+restore keeps the source ID and captured history. If a different edit then
+takes the next revision, checking only the ID and a lower bound on the revision
+can accept the wrong order.
+
+The optional `POST /v1/source/commit` accepts an expected `source_id` and an
+`edit`. The writer checks the ID under the existing revision lock, including
+during retries. It applies one snapshot of the submitted edit and returns a
+`CommitReceipt` after commit. Its `edit_sha256` is the existing outbox request
+hash over the parsed edit, including its request ID. A repeat recovers the
+original revision. The legacy `edit` API and its integer return remain available.
+
+Pass that receipt as `after` on `POST /v1/view-groups/read`. The read takes the
+same [PostgreSQL row lock](https://www.postgresql.org/docs/16/explicit-locking.html)
+as other Live reads, then performs **one lookup by the existing outbox primary key**.
+The source ID, revision and hash must all match. Every selected member must
+belong to one generation at least as new as the edit. Existing age, clock and
+view-definition checks still apply. No polling runs while holding the lock.
+No new table, index, model recipe or backup conversion is required.
+
+- `Conflict` / HTTP 409 means the intended source or retained edit history
+  disagrees. A worker retry alone cannot establish a missing receipt.
+- `Unavailable` / HTTP 503 means no acceptable answer was returned. A newer
+  publication may be needed. A caller choosing an earlier generation still
+  cannot read before the receipt, even with `allow_stale=True`.
+- A match demonstrates that one particular edit occurs in the retained source
+  history through the covered revision. Later edits can change or remove those
+  rows. Other earlier edits may differ across restored copies. A matching
+  receipt establishes neither an entire common history nor forecast quality.
+  Keep receipts private because request digests can be linkable.
+
+[etcd](https://etcd.io/docs/v3.6/learning/api/) separates cluster identity from
+revision, and [Cosmos DB session reads](https://learn.microsoft.com/en-us/azure/cosmos-db/consistency-levels)
+illustrate a minimum read position. AHEADDB also checks the edit digest to
+distinguish divergent histories. PostgreSQL's
+[recovery timelines](https://www.postgresql.org/docs/16/continuous-archiving.html)
+illustrate this distinction for physical recovery. Live's portable data-only
+restore uses its own retained outbox.
+
 ## Clocks and freshness
 
 These times have distinct meanings:

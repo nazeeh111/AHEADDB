@@ -6,9 +6,12 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from ..spec import digest
 from .contracts import (
     Answer,
     Bootstrap,
+    CommitReceipt,
+    CommitRequest,
     Edit,
     EditReceipt,
     EvaluationReport,
@@ -21,7 +24,7 @@ from .contracts import (
     ViewDefinition,
     ViewReceipt,
 )
-from .store import Unavailable
+from .store import Conflict, Unavailable
 
 
 class Client:
@@ -39,6 +42,8 @@ class Client:
             response = self._http.request(method, path, **kwargs)
         except httpx.TransportError as exc:
             raise Unavailable("Live service unreachable; source coverage is unknown") from exc
+        if response.status_code == 409 and path in {"/v1/source/commit", "/v1/view-groups/read"}:
+            raise Conflict("Check the source identity, edit contents and retained receipt history")
         if response.status_code == 503:
             message = "Live service unavailable; source coverage is unknown"
             try:
@@ -61,13 +66,22 @@ class Client:
         return Answer.model_validate(self._request("GET", f"/v1/views/{quote(name, safe='')}", params=params))
 
     def read_group(self, names: tuple[str, ...] | list[str], *, generation: str | None = None,
-                   max_age_seconds: float | None = None, allow_stale: bool = False) -> GroupAnswer:
-        query = GroupRead.model_validate({"names": names, "generation": generation,
+                   max_age_seconds: float | None = None, allow_stale: bool = False,
+                   after: CommitReceipt | None = None) -> GroupAnswer:
+        """Require one publication, optionally covering a particular committed edit."""
+        query = GroupRead.model_validate({"names": names, "generation": generation, "after": after,
                                           "max_age_seconds": max_age_seconds, "allow_stale": allow_stale})
         group = GroupAnswer.model_validate(self._request("POST", "/v1/view-groups/read",
-                                                         json=query.model_dump(mode="json")))
+                                                         json=query.model_dump(mode="json", exclude_none=True)))
         if set(group.answers) != set(query.names) or (generation is not None and group.generation != generation):
             raise Unavailable("Live service returned a different group than requested")
+        for answer in group.answers.values():
+            coverage = answer.coverage
+            if query.after is not None and (coverage.source_id != query.after.source_id
+                                            or not query.after.revision <= coverage.revision <= coverage.current_revision):
+                raise Unavailable("Returned publication does not cover the required edit")
+            if not allow_stale and coverage.state != "fresh":
+                raise Unavailable("Returned publication lacks current coverage")
         return group
 
     def bootstrap(self, source: Bootstrap) -> int:
@@ -79,6 +93,16 @@ class Client:
 
     def edit(self, edit: Edit) -> int:
         return EditReceipt.model_validate(self._request("POST", "/v1/source/edits", json=edit.model_dump(mode="json"))).revision
+
+    def commit(self, edit: Edit, *, source_id: str) -> CommitReceipt:
+        """Apply an edit once at the expected source. Retry with identical edit and source."""
+        # Keep the submitted scalar types intact, including integer vs float.
+        body = CommitRequest(edit=edit, source_id=source_id).model_dump()
+        expected = digest(body["edit"])
+        receipt = CommitReceipt.model_validate(self._request("POST", "/v1/source/commit", json=body))
+        if receipt.source_id != source_id or receipt.edit_sha256 != expected:
+            raise Unavailable("The returned receipt does not match the submitted edit")
+        return receipt
 
     def register_model(self, recipe: ModelRecipe) -> str:
         return ModelReceipt.model_validate(self._request("POST", "/v1/models", json=recipe.model_dump(mode="json"))).model_id
