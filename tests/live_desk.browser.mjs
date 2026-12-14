@@ -55,7 +55,7 @@ function controller(storage = new Map(), storageFails = false, apiOffline = fals
     },
   });
   vm.runInContext(script, context);
-  return {element, sent, replies, storage,
+  return {element, sent, replies, storage, data,
     ready: async () => await new Promise(setImmediate),
     submit: () => element('order-form').listeners.submit({preventDefault() {}}),
     reply(status, body) { replies.shift().resolve({ok: status === 200, status, json: async () => body}); },
@@ -70,6 +70,7 @@ assert.equal(first.element('return').textContent, 'Unavailable', 'hide estimates
 assert.equal(first.element('add').disabled, true, 'prevent a duplicate in-flight submission');
 assert.equal(first.element('customer').disabled, true);
 assert.equal(first.element('amount').disabled, true);
+assert.equal(first.element('allow-stale').disabled, true);
 const original = first.sent[0];
 first.replies.shift().reject(new Error('Order was not confirmed.'));
 await submission;
@@ -99,6 +100,24 @@ await retry;
 assert.equal(reloaded.storage.has(key), false);
 assert.equal(reloaded.element('add').textContent, 'Record order');
 assert.equal(reloaded.element('customer').disabled, false);
+// A second read can come from a restored history. The numeric receipt does
+// not identify an edit in that history, even when both revision numbers match.
+await reloaded.element('refresh').listeners.click();
+assert.equal(reloaded.element('revenue').textContent, 'Unavailable');
+assert.match(reloaded.element('message').textContent, /revision 1.*revision 2/);
+reloaded.element('allow-stale').checked = true;
+await reloaded.element('allow-stale').listeners.change();
+assert.equal(reloaded.element('revenue').textContent, '100');
+assert.equal(reloaded.element('message').dataset.state, 'stale');
+assert.match(reloaded.element('boundary').children[1].textContent, /earlier than last confirmation/);
+assert.match(reloaded.element('message').textContent, /Showing older estimates/);
+reloaded.data.status.revision = 2;
+for (const feature of reloaded.data.features) feature.coverage.revision = 2;
+reloaded.element('allow-stale').checked = false;
+await reloaded.element('allow-stale').listeners.change();
+assert.equal(reloaded.element('message').dataset.state, 'fresh');
+assert.match(reloaded.element('message').textContent, /source revision 2.*Individual orders were not checked/);
+assert.match(html, /SDK receipt workflow/);
 const fresh = reloaded.submit();
 assert.notEqual(reloaded.sent[1].request_id, original.request_id, 'a second deliberate order is distinct');
 reloaded.reply(422, {error: 'Order rejected'});
@@ -120,4 +139,4 @@ for (const app of [controller(new Map(), true), controller(new Map([[key, '{brok
   assert.equal(app.sent.length, 0, 'unreadable saved state cannot start another order');
   assert.equal(app.element('add').disabled, true);
 }
-console.log('Shipped Live Desk: pending/ambiguous hiding, saved intent/reload/exact retry, new intent, rejection/conflict, matching receipt and storage refusal pass.');
+console.log('Shipped Live Desk: pending/ambiguous hiding, saved intent/reload/exact retry, new intent, rejection/conflict, matching receipt, earlier publication warning, grouped recovery and storage refusal pass.');

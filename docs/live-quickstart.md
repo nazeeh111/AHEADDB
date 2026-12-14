@@ -64,6 +64,12 @@ Unavailable browser storage prevents a new submission. Reconcile pending work
 before replacing/restoring the owned source; retries require its retained receipt
 history and are not an exactly-once guarantee across source replacement.
 
+The desk reads one publication and checks its revision and freshness. A
+publication with a lower revision than the last order confirmed on this page
+requires the older-result checkbox. That warning resets on reload. To establish
+that a specific edit is included across restores, use the [receipt workflow](#read-after-one-specific-edit)
+from the start.
+
 This fixture uses a July 15, 2024 information cutoff and synthetic historical events.
 Source verification and publication happen when you run the service. The cutoff
 stays fixed until you explicitly publish a replacement definition.

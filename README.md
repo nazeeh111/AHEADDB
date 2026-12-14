@@ -19,7 +19,7 @@ The distinction is observable. In the [completed synthetic run](docs/presentatio
 - **A generation belongs to a covered revision.** A fresh Store instance reopens the same published generation. Use a grouped read for two features that must come from one publication.
 - **A backup belongs to a captured boundary.** The data-only export reopens in a fresh namespace with its clock marked **unknown**. Restore does not claim knowledge of later writes or silently turn old coverage fresh. [Files, replay route and limits](docs/presentation/README.md).
 
-SignalDesk Live is the included shop-planning application. Choose a customer, record a synthetic order and inspect return probability and expected revenue. Source entry remains available when the worker is stopped, while current estimates are hidden. The application saves the request in this tab before sending; **Retry saved order** recovers a lost receipt and keeps customer/amount fixed until confirmation.
+SignalDesk Live is the included shop-planning application. Choose a customer, record a synthetic order and inspect return probability and expected revenue. Source entry remains available when the worker is stopped, while current estimates are hidden. The application saves the request in this tab before sending; **Retry saved order** recovers a lost receipt and keeps customer/amount fixed until confirmation. The desk reports publication freshness. To verify one particular order, [save a source-bound receipt](#check-a-saved-edit) when you submit it.
 
 [Actual recovered desktop](docs/presentation/recovered-desktop.png) · [Actual 390px phone](docs/presentation/recovered-mobile.png) · [Worker-wait capture](docs/presentation/worker-wait.png) · [Browser journey](docs/presentation/browser-journey.json)
 
